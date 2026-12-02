@@ -6,7 +6,7 @@ const fs = require('fs');
 
 let mainWindow = null;
 let pythonProcess = null;
-const DEFAULT_PORT = 5002;
+const DEFAULT_PORT = 5003;
 
 function checkServerReady(port) {
   return new Promise((resolve) => {

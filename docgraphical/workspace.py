@@ -30,20 +30,69 @@ def _sanitize_id(name: str) -> str:
 
 
 def get_manifest() -> Dict[str, Any]:
-    """Load workspaces manifest."""
+    """Load workspaces manifest.
+
+    Crash-safe: two server processes (e.g. :5002 Electron + :5003 browser)
+    share this file. A torn read (mid-write by the other process) must NEVER
+    collapse into a default-only manifest that later gets persisted.
+    On corrupt JSON we retry, then reconstruct from the workspace dirs
+    (source of truth) instead of defaulting.
+    """
     _ensure_dir(os.path.dirname(MANIFEST_FILE))
     _ensure_dir(WORKSPACES_ROOT)
 
-    manifest: Dict[str, Any] = {
-        "active": DEFAULT_WORKSPACE_ID,
-        "workspaces": []
-    }
-    if os.path.exists(MANIFEST_FILE):
+    manifest: Optional[Dict[str, Any]] = None
+    had_file = os.path.exists(MANIFEST_FILE)
+    if had_file:
+        import time
+        for _ in range(5):
+            try:
+                with open(MANIFEST_FILE, "r", encoding="utf-8") as f:
+                    manifest = json.load(f)
+                break
+            except Exception:
+                manifest = None
+                time.sleep(0.05)
+    if not isinstance(manifest, dict):
+        # Reconstruct from workspace dirs; never invent a default-only list
+        # over an existing (but unreadable) file. A genuinely fresh state
+        # (no file, no dirs) still bootstraps the default workspace.
+        manifest = {"active": DEFAULT_WORKSPACE_ID, "workspaces": []}
         try:
-            with open(MANIFEST_FILE, "r", encoding="utf-8") as f:
-                manifest = json.load(f)
+            for ws_id in sorted(os.listdir(WORKSPACES_ROOT)):
+                wd = os.path.join(WORKSPACES_ROOT, ws_id)
+                if not os.path.isdir(wd):
+                    continue
+                if ws_id == DEFAULT_WORKSPACE_ID:
+                    manifest["workspaces"].append({
+                        "id": DEFAULT_WORKSPACE_ID,
+                        "name": "預設工作區",
+                        "name_en": "Default Workspace",
+                        "name_ja": "デフォルトワークスペース",
+                        "icon": "🏢"
+                    })
+                else:
+                    manifest["workspaces"].append({
+                        "id": ws_id, "name": ws_id,
+                        "name_en": ws_id, "name_ja": ws_id, "icon": "📁"
+                    })
         except Exception:
             pass
+        if manifest["workspaces"]:
+            if had_file:
+                # File existed but was unreadable (torn write): the
+                # reconstructed list is authoritative, persist it.
+                try:
+                    save_manifest(manifest)
+                except Exception:
+                    pass
+            # else: fresh state handled below by the ensure-default block
+        elif not had_file:
+            pass  # fresh state: fall through to ensure-default bootstrap
+        else:
+            # File exists but yielded zero workspace dirs: do NOT persist
+            # an empty/default manifest over it; return memory-only.
+            return {"active": DEFAULT_WORKSPACE_ID, "workspaces": []}
 
     # Ensure default workspace exists in manifest
     ws_ids = [w.get("id") for w in manifest.get("workspaces", []) if isinstance(w, dict)]
@@ -66,11 +115,18 @@ def get_manifest() -> Dict[str, Any]:
 
 
 def save_manifest(manifest: Dict[str, Any]) -> None:
-    """Save workspaces manifest."""
+    """Save workspaces manifest atomically (tmp + replace).
+
+    Plain open("w") truncates first: a concurrent reader in the other server
+    process would see torn JSON and (pre-fix) nuke the manifest. Atomic
+    replace keeps readers on either the old or the new complete file.
+    """
     _ensure_dir(os.path.dirname(MANIFEST_FILE))
     try:
-        with open(MANIFEST_FILE, "w", encoding="utf-8") as f:
+        tmp = MANIFEST_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, MANIFEST_FILE)
     except Exception as e:
         print(f"Failed to save workspaces manifest: {e}", file=sys.stderr)
 
@@ -87,8 +143,14 @@ def get_request_workspace_id() -> Optional[str]:
         from flask import has_request_context, request as flask_request
         if not has_request_context():
             return None
-        cand = (flask_request.headers.get("X-Workspace-Id") or "").strip() \
-            or (flask_request.args.get("workspace") or "").strip()
+        from urllib.parse import unquote
+        raw_hdr = (flask_request.headers.get("X-Workspace-Id") or "").strip()
+        try:
+            cand = unquote(raw_hdr).strip() if raw_hdr and "%" in raw_hdr else raw_hdr
+        except Exception:
+            cand = raw_hdr
+        if not cand:
+            cand = (flask_request.args.get("workspace") or "").strip()
         if not cand:
             return None
         try:
@@ -196,8 +258,10 @@ def save_workspace_config(cfg: Dict[str, List[str]], ws_id: Optional[str] = None
     ws_file = get_workspace_config_path(target_id)
     _ensure_dir(os.path.dirname(ws_file))
     try:
-        with open(ws_file, "w", encoding="utf-8") as f:
+        tmp = ws_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, ws_file)
     except Exception as e:
         print(f"Failed to save workspace config ({target_id}): {e}", file=sys.stderr)
 

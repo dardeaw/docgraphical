@@ -95,6 +95,19 @@ def create_app(initial_paths: Optional[List[str]] = None, search_roots: Optional
         """Lightweight liveness probe for the status bar (#lbl-health)."""
         return jsonify({"status": "ok"})
 
+    @app.route("/api/update/check", methods=["GET"])
+    def api_update_check():
+        """opencode-style: compare local version vs latest gh tag."""
+        from . import update_checker as _uc
+        force = (request.args.get("force") or "") == "1"
+        return jsonify(_uc.check(force=force))
+
+    @app.route("/api/update/perform", methods=["POST"])
+    def api_update_perform():
+        """Source checkout: `git pull --ff-only` on a clean tree; else manual URL."""
+        from . import update_checker as _uc
+        return jsonify(_uc.perform_update())
+
     @app.route("/api/lint", methods=["GET"])
     def api_lint():
         """Instant SQLite knowledge graph health inspection (0 Token)."""

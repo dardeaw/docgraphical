@@ -1,3 +1,26 @@
+// ─── Boot self-heal: drop stale per-tab/per-workspace state on schema change ───
+// A poisoned/ancient localStorage/sessionStorage entry can wedge the whole UI
+// (empty explorer, dead buttons) while a clean profile works fine. Normal
+// reload then heals itself — no DevTools needed. User prefs (language,
+// llm-model) are kept; only rebuildable UI state is wiped.
+(function () {
+  const SCHEMA = 'v3.1.0-ws';
+  try {
+    if (localStorage.getItem('docgraph.storage.schema') === SCHEMA) return;
+    const dropByPrefix = (store, prefixes) => {
+      const dead = [];
+      for (let i = 0; i < store.length; i++) {
+        const k = store.key(i);
+        if (k && prefixes.some(p => k.indexOf(p) === 0)) dead.push(k);
+      }
+      dead.forEach(k => { try { store.removeItem(k); } catch (e) { /* ignore */ } });
+    };
+    dropByPrefix(localStorage, ['docgraphical-selected-projects']);
+    dropByPrefix(sessionStorage, ['docgraph.ws.active', 'docgraph.ws.']);
+    localStorage.setItem('docgraph.storage.schema', SCHEMA);
+  } catch (e) { /* storage unavailable: ignore */ }
+})();
+
 let activeSpotlightConcept = null;
 function loadGraphData() { if (typeof loadMasterGraphAndFilter === 'function') loadMasterGraphAndFilter(); }
 let cachedFileConceptsMap = {};
@@ -3577,6 +3600,7 @@ function ingCommitClipboardItem() {
 }
 
 function ingFetchUrl() {
+  try {
   if (!ingState) return;
   const inp = document.getElementById('ing-url-input');
   const url = (inp ? inp.value : '').trim();
@@ -3618,6 +3642,9 @@ function ingFetchUrl() {
       }
     })
     .catch(err => showToast('❌ ' + err));
+  } catch (err) {
+    try { showToast('❌ ' + (err && err.message || err)); } catch (e) { /* ignore */ }
+  }
 }
 
 function ingClearPicked() {
@@ -4171,6 +4198,7 @@ function ingStageAll(done) {
 
 // Batch: summarize file-by-file / url-by-url / clip-by-clip
 function ingSummarizeAll(btn) {
+  try {
   const st = ingState;
   if (!st) return;
   const zh = st.zh;
@@ -4295,6 +4323,12 @@ function ingSummarizeAll(btn) {
     };
     step();
   });
+  } catch (err) {
+    try {
+      setBusy(btn, false);
+      ingMsg('❌ ' + (err && err.message || err), true);
+    } catch (e) { /* ignore */ }
+  }
 }
 
 // Confirm save
@@ -11251,7 +11285,9 @@ function setTabWorkspaceId(id) {
     try {
       if (typeof url === 'string' && url.indexOf('/api/') === 0) {
         opts = opts || {};
-        const wid = getTabWorkspaceId();
+        // Workspace id may be non-ASCII (e.g. AI筆記): raw UTF-8 in a header
+        // throws, so percent-encode for transport; server unquotes it back.
+        const wid = encodeURIComponent(getTabWorkspaceId());
         if (opts.headers && typeof opts.headers.set === 'function') {
           opts.headers.set('X-Workspace-Id', wid);
         } else {
@@ -11520,11 +11556,78 @@ function confirmDeleteWorkspace(wsId, wsName, event) {
   }, { tip: tip });
 }
 
+// ─── Self-update check (opencode-style: gh tag vs local version) ───
+function updateBannerEl() { return document.getElementById('update-banner'); }
+
+function dismissUpdateBanner() {
+  const bar = updateBannerEl();
+  if (bar) bar.style.display = 'none';
+  try { sessionStorage.setItem('docgraph.update.dismissed', '1'); } catch (e) { /* ignore */ }
+}
+
+function checkForUpdates() {
+  let dismissed = false;
+  try { dismissed = sessionStorage.getItem('docgraph.update.dismissed') === '1'; } catch (e) { /* ignore */ }
+  if (dismissed) return;
+  fetch('/api/update/check')
+    .then(r => r.json())
+    .then(d => {
+      if (!d || !d.has_update || !d.latest) return;
+      const bar = updateBannerEl();
+      if (!bar) return;
+      const lang = (typeof currentLanguage !== 'undefined') ? currentLanguage : 'zh';
+      const txt = lang === 'zh' ? `⬆ 有新版 ${d.latest}（目前 ${d.current}）`
+        : (lang === 'ja' ? `⬆ 新バージョン ${d.latest}（現行 ${d.current}）`
+        : `⬆ Update available ${d.latest} (current ${d.current})`);
+      const btnUp = lang === 'zh' ? '立即更新' : (lang === 'ja' ? '今すぐ更新' : 'Update now');
+      const btnNotes = lang === 'zh' ? '說明' : (lang === 'ja' ? '詳細' : 'Notes');
+      const btnLater = lang === 'zh' ? '稍後' : (lang === 'ja' ? '後で' : 'Later');
+      bar.innerHTML = `<span style="color:#58a6ff; font-weight:700;">${escapeHtml(txt)}</span>
+        <button class="mini-btn" style="padding:2px 8px !important; font-size:11px !important; min-width:0 !important;" onclick="doUpdateNow()">${escapeHtml(btnUp)}</button>
+        <button class="mini-btn" style="padding:2px 8px !important; font-size:11px !important; min-width:0 !important;" onclick="openReleasePage()">${escapeHtml(btnNotes)}</button>
+        <button class="mini-btn" style="padding:2px 8px !important; font-size:11px !important; min-width:0 !important;" onclick="dismissUpdateBanner()">${escapeHtml(btnLater)}</button>`;
+      bar.style.display = 'inline-flex';
+    })
+    .catch(() => { /* update check is best-effort; stay silent */ });
+}
+
+function openReleasePage() {
+  fetch('/api/update/check')
+    .then(r => r.json())
+    .then(d => {
+      if (d && d.release_url) window.open(d.release_url, '_blank');
+    })
+    .catch(() => { });
+}
+
+function doUpdateNow() {
+  const lang = (typeof currentLanguage !== 'undefined') ? currentLanguage : 'zh';
+  if (typeof showToast === 'function') showToast(lang === 'zh' ? '⏳ 更新中…' : 'Updating…');
+  fetch('/api/update/perform', { method: 'POST' })
+    .then(r => r.json())
+    .then(d => {
+      if (d && d.ok) {
+        dismissUpdateBanner();
+        if (typeof showToast === 'function') showToast(lang === 'zh'
+          ? `✅ 已更新到 ${d.latest || ''}，重啟服務後生效`
+          : `Updated to ${d.latest || ''}; restart the server to apply`);
+      } else if (d && d.manual_url) {
+        window.open(d.manual_url, '_blank');
+        if (typeof showToast === 'function') showToast((d.error || 'manual update') + '');
+      } else {
+        if (typeof showToast === 'function') showToast('❌ ' + ((d && d.error) || 'Update failed'));
+      }
+    })
+    .catch(err => {
+      if (typeof showToast === 'function') showToast('❌ ' + err);
+    });
+}
+
 // Auto-mount workspace loader when page is ready
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', () => loadWorkspaces(false));
+  document.addEventListener('DOMContentLoaded', () => { loadWorkspaces(false); setTimeout(checkForUpdates, 8000); });
 } else {
-  loadWorkspaces(false);
+  loadWorkspaces(false); setTimeout(checkForUpdates, 8000);
 }
 
 // ─── In-doc find (Ctrl/Cmd+F) for the Markdown reader ────────────────

@@ -7,6 +7,14 @@ All notable changes to the DocGraphical project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-12-02
+
+### Added
+- **Self-Update Check (opencode-style)**:
+  - On boot the UI compares the local version against the latest GitHub Release tag (`GET /api/update/check`, 6-hour cache, best-effort, works offline).
+  - When a newer tag exists, a dismissible banner offers one-click update: source checkouts fast-forward via `git pull --ff-only` on a clean tree only (`POST /api/update/perform`, refuses on dirty trees); packaged installs get the release download link instead.
+  - Pure stdlib implementation, identical behaviour on Linux / macOS / Windows.
+
 ## [3.1.0] - 2026-11-26
 
 ### Added
