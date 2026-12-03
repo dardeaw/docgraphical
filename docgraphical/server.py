@@ -165,6 +165,48 @@ def create_app(initial_paths: Optional[List[str]] = None, search_roots: Optional
             })
         return jsonify(result)
 
+    @app.route("/api/catalog", methods=["GET"])
+    def api_catalog():
+        """Cross-workspace discovery: coordinates only, never content.
+
+        The single endpoint that may look across workspaces. Everything else
+        is physically isolated to one (workspace, repo). Agents/MCP clients
+        read this to learn which workspace + repo to target.
+        """
+        from .access import build_catalog
+        return jsonify(build_catalog())
+
+    @app.route("/api/repo/info", methods=["GET"])
+    def api_repo_info():
+        """One repo's file list + heading outlines, workspace-scoped."""
+        from .access import AccessError, resolve_repo, resolve_workspace_id
+        from .parser import parse_headings
+        repo_arg = (request.args.get("repo") or request.args.get("path") or "").strip()
+        ws_arg = (request.args.get("workspace") or "").strip() or None
+        try:
+            ws_id = resolve_workspace_id(ws_arg)
+            repo_path = resolve_repo(repo_arg, ws_id)
+        except AccessError as e:
+            return jsonify({"success": False, "error": str(e)}), 403
+        files = []
+        for root, dirnames, filenames in os.walk(repo_path):
+            dirnames[:] = [d for d in dirnames
+                           if not d.startswith(".") and d not in
+                           ("node_modules", "dist", "build", "__pycache__")]
+            for fn in filenames:
+                if fn.lower().endswith((".md", ".markdown", ".mdown")):
+                    fp = os.path.join(root, fn)
+                    heads = []
+                    try:
+                        for h in parse_headings(fp):
+                            heads.append({"line": h.line_number, "level": h.level,
+                                          "title": h.title})
+                    except Exception:
+                        pass
+                    files.append({"path": fp, "headings": heads[:80]})
+        return jsonify({"success": True, "workspace": ws_id, "repo": repo_path,
+                        "files": files[:400]})
+
     @app.route("/api/graph", methods=["GET"])
     def get_graph():
         # Multi-repo merge: ?path=a&path=b (galaxy-style). Missing/invalid

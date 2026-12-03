@@ -7,6 +7,21 @@ All notable changes to the DocGraphical project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - 2026-12-03
+
+### Changed
+- **Electron now a pure browser on :5003**: `DEFAULT_PORT` 5002→5003 and the
+  embedded Python backend is no longer spawned, so a single browser server
+  (:5003) serves both the Electron window and browsers. Removes the second
+  process that previously raced on the shared workspace manifest.
+
+### Added
+- **Workspace-isolated MCP + catalog APIs**: every MCP content tool (`toc`, `section`, `search`, `graph`, `index`) now takes a `workspace` + `repo` target and is validated server-side — paths outside the selected repo are refused (symlink-safe realpath containment), and a repo in another workspace is unreachable.
+  - New discovery tools: `docgraphical_workspaces` (the only cross-workspace surface — coordinates and counts, never content) and `docgraphical_repo_info` (a repo's file list + heading outlines).
+  - New HTTP endpoints: `GET /api/catalog` (cross-workspace discovery) and `GET /api/repo/info` (workspace-scoped file listing).
+  - Agent onboarding: lock a single workspace per server via env `DOCGRAPHICAL_ACTIVE_WORKSPACE` (then callers may omit `workspace`); errors list valid candidates so an agent self-corrects in one round-trip.
+  - Global/cross-workspace search removed: scope is always one repo.
+
 ## [3.2.0] - 2026-12-02
 
 ### Added

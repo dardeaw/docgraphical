@@ -223,27 +223,50 @@ A WebGL force-directed-graph studio: slot-based view swap (doc ↔ 3D), nearest-
 
 ### Setup (`mcp_config.json` / Claude Desktop / Cursor / Antigravity)
 
+Lock the server to a single workspace with `DOCGRAPHICAL_ACTIVE_WORKSPACE`;
+then tools may omit `workspace` and the agent can never reach another
+workspace. Need two workspaces? Register two servers.
+
 ```json
 {
   "mcpServers": {
-    "docgraphical": {
+    "docgraphical-ai-notes": {
       "command": "python",
       "args": ["-m", "docgraphical.mcp_server"],
-      "cwd": "/path/to/your/docs"
+      "env": { "DOCGRAPHICAL_ACTIVE_WORKSPACE": "AI筆記" }
     }
   }
 }
 ```
 
+Without the env lock the server spans all workspaces and every content tool
+requires an explicit `workspace` argument.
+
+**Agent onboarding flow** — no prior knowledge needed:
+
+1. `docgraphical_workspaces()` → the only cross-workspace call; lists
+   workspaces and their repos (coordinates + counts, no content).
+2. `docgraphical_repo_info(repo=...)` → a repo's files and heading outlines.
+3. `docgraphical_toc` / `section` / `search` / `graph` — always scoped to one
+   repo; a path outside it is refused.
+
+Errors list the valid candidates, so an agent self-corrects in one round-trip
+without a human.
+
 ### Supported MCP Tools
 
-| Tool | Description |
-| :--- | :--- |
-| `docgraphical_toc` | Extract hierarchical document outline |
-| `docgraphical_section` | Slice a section surgically |
-| `docgraphical_search` | Keyword search (heading path + line numbers) |
-| `docgraphical_graph` | Query knowledge-graph relations |
-| `docgraphical_index` | Build / update the index |
+| Tool | Scope | Description |
+| :--- | :--- | :--- |
+| `docgraphical_workspaces` | discovery | List workspaces + repos (coordinates only) |
+| `docgraphical_repo_info` | one repo | File list + heading outlines |
+| `docgraphical_toc` | one repo | Hierarchical document outline |
+| `docgraphical_section` | one repo | Slice a section surgically |
+| `docgraphical_search` | one repo | Keyword search (heading path + line numbers) |
+| `docgraphical_graph` | one repo | Query knowledge-graph relations |
+| `docgraphical_index` | one repo | Build / update the index |
+
+HTTP mirrors for programmatic clients: `GET /api/catalog` (cross-workspace
+discovery) and `GET /api/repo/info?repo=&workspace=` (scoped file listing).
 
 ---
 
